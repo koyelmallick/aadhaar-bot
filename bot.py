@@ -168,6 +168,7 @@ def guard(func):
             return
 
         if not whitelist_set:
+            log.info("Setup mode ping from user id %s (@%s)", user.id, user.username)
             await chat.reply_text(
                 "🔒 <b>Setup mode</b>\n\n"
                 "Nobody is allowed to use this bot yet.\n\n"
