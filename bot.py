@@ -81,6 +81,9 @@ MEDIA_GROUPS: dict[str, GroupBucket] = {}
 
 MAX_FILE_BYTES = 19 * 1024 * 1024
 
+# Set by build_api() when running in webhook mode.
+WEBHOOK_PATH = ""
+
 
 # --------------------------------------------------------------------------- #
 # Presentation                                                                 #
@@ -149,24 +152,33 @@ def guard(func):
         if user is None:
             return
 
-        if not config.ALLOWED_USER_IDS:
-            if chat:
-                await chat.reply_text(
-                    "🔒 <b>Setup mode</b>\n\n"
-                    "Nobody is allowed to use this bot yet.\n\n"
-                    f"Your Telegram user ID is:\n<code>{user.id}</code>\n\n"
-                    "Put that number in TELEGRAM_ALLOWED_USER_IDS and restart the bot.",
-                    parse_mode=ParseMode.HTML,
-                )
+        whitelist_set = bool(config.ALLOWED_USER_IDS)
+        if whitelist_set and user.id in config.ALLOWED_USER_IDS:
+            return await func(update, context)
+
+        # Not allowed. Stop the button spinner first, or Telegram keeps it
+        # spinning on the user's tap.
+        if update.callback_query:
+            try:
+                await update.callback_query.answer("Not allowed")
+            except Exception:
+                pass
+
+        if not chat:
             return
 
-        if user.id not in config.ALLOWED_USER_IDS:
-            log.warning("Blocked user %s (@%s)", user.id, user.username)
-            if chat:
-                await chat.reply_text("Not authorised.")
+        if not whitelist_set:
+            await chat.reply_text(
+                "🔒 <b>Setup mode</b>\n\n"
+                "Nobody is allowed to use this bot yet.\n\n"
+                f"Your Telegram user ID is:\n<code>{user.id}</code>\n\n"
+                "Put that number in TELEGRAM_ALLOWED_USER_IDS and restart the bot.",
+                parse_mode=ParseMode.HTML,
+            )
             return
 
-        return await func(update, context)
+        log.warning("Blocked user %s (@%s)", user.id, user.username)
+        await chat.reply_text("Not authorised.")
 
     return wrapper
 
@@ -532,30 +544,39 @@ def build_application() -> Application:
     return app
 
 
-def serve_webhook(app: Application) -> None:
-    import uvicorn
+def build_api(app: Application):
+    """Build the FastAPI app that receives Telegram's webhook calls."""
     from fastapi import FastAPI, Request, Response
 
-    secret = config.WEBHOOK_SECRET or secrets.token_urlsafe(24)
-    path = f"/tg/{secret}"
-    url = f"{config.WEBHOOK_BASE_URL}{path}"
+    path = f"/tg/{config.WEBHOOK_SECRET or secrets.token_urlsafe(24)}"
+    global WEBHOOK_PATH
+    WEBHOOK_PATH = path
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         await app.initialize()
         await app.start()
-        # drop_pending_updates must stay False here: on Render's free plan a
-        # message that wakes a sleeping service can still be in flight, and
-        # dropping it would lose the photo the user just sent.
         await app.bot.set_webhook(
-            url, allowed_updates=Update.ALL_TYPES, drop_pending_updates=False
+            f"{config.WEBHOOK_BASE_URL}{path}",
+            allowed_updates=Update.ALL_TYPES,
+            # drop_pending_updates must stay False: on Render's free plan a
+            # message that wakes a sleeping service can still be in flight, and
+            # dropping it would lose the photo the user just sent.
+            drop_pending_updates=False,
         )
-        log.info("Webhook set to %s", url)
+        log.info("Webhook set to %s%s", config.WEBHOOK_BASE_URL, path)
         yield
         await app.stop()
         await app.shutdown()
 
-    api = FastAPI(lifespan=lifespan)
+    # docs/openapi are disabled on purpose: they would publish the secret
+    # webhook path.
+    api = FastAPI(
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
 
     @api.get("/")
     async def health() -> dict:
@@ -567,6 +588,13 @@ def serve_webhook(app: Application) -> None:
         await app.update_queue.put(update)
         return Response(status_code=200)
 
+    return api
+
+
+def serve_webhook(app: Application) -> None:
+    import uvicorn
+
+    api = build_api(app)
     log.info("Listening on port %s", config.PORT)
     uvicorn.run(api, host="0.0.0.0", port=config.PORT, log_level="info")
 

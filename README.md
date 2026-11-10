@@ -38,6 +38,7 @@ for HR to fill in.
 | `config.py` | Reads the settings. |
 | `check.py` | Pre-flight check: tells you exactly what is not set up. |
 | `selftest.py` | Offline tests of the logic. No internet needed. |
+| `selftest_sheets.py` | Offline tests of the row-writing, using a fake sheet. |
 | `sheet_template.csv` | Clean 1-row header, if you want a fresh sheet. |
 | `start.bat` | Windows: create environment, check, run. |
 
@@ -160,6 +161,7 @@ You can also run the checks on their own:
 ```powershell
 .venv\Scripts\python check.py
 .venv\Scripts\python selftest.py
+.venv\Scripts\python selftest_sheets.py
 ```
 
 ---
