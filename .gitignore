@@ -1,0 +1,9 @@
+.env
+service-account.json
+*.json
+!.env.example
+.venv/
+__pycache__/
+*.pyc
+_*.py
+.DS_Store
