@@ -31,7 +31,14 @@ TELEGRAM_BOT_TOKEN = _env("TELEGRAM_BOT_TOKEN")
 ALLOWED_USER_IDS = _ids(_env("TELEGRAM_ALLOWED_USER_IDS"))
 
 GEMINI_API_KEY = _env("GEMINI_API_KEY")
-GEMINI_MODEL = _env("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = _env("GEMINI_MODEL", "gemini-3.6-flash")
+# Tried in order if the main model is retired or overloaded.
+GEMINI_FALLBACKS = [
+    m.strip()
+    for m in _env("GEMINI_FALLBACKS", "gemini-3.5-flash,gemini-3.1-flash-lite").split(",")
+    if m.strip()
+]
+GEMINI_TIMEOUT_MS = int(_env("GEMINI_TIMEOUT_MS", "40000"))
 
 SHEET_ID = _env("SHEET_ID")
 SHEET_TAB = _env("SHEET_TAB", "Sheet1")

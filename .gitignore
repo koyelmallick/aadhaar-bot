@@ -5,5 +5,5 @@ service-account.json
 .venv/
 __pycache__/
 *.pyc
-_*.py
+_*
 .DS_Store

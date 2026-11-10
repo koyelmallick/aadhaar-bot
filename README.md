@@ -202,7 +202,7 @@ that they are not in your repo** before pushing — those are your secrets.
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | your token |
 | `GEMINI_API_KEY` | your key |
-| `GEMINI_MODEL` | `gemini-2.5-flash` |
+| `GEMINI_MODEL` | `gemini-3.6-flash` |
 | `SHEET_ID` | your sheet id |
 | `SHEET_TAB` | `Sheet1` |
 | `GOOGLE_CREDENTIALS_JSON` | base64 of the JSON (below) |

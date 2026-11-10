@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
-import time
+import re
 from typing import Optional
 
 from pydantic import BaseModel
@@ -81,8 +81,27 @@ def client() -> genai.Client:
     if _client is None:
         if not config.GEMINI_API_KEY:
             raise ExtractionError("GEMINI_API_KEY is not set.")
-        _client = genai.Client(api_key=config.GEMINI_API_KEY)
+        _client = genai.Client(
+            api_key=config.GEMINI_API_KEY,
+            http_options=types.HttpOptions(timeout=config.GEMINI_TIMEOUT_MS),
+        )
     return _client
+
+
+def model_candidates() -> list[str]:
+    """Remembers which model last worked, so later cards are read fast."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for name in [_PREFERRED[0], config.GEMINI_MODEL, *config.GEMINI_FALLBACKS]:
+        if name and name not in seen:
+            seen.add(name)
+            out.append(name)
+    return out
+
+
+# The model that worked most recently, tried first next time. Free-tier load
+# swings a lot, so this avoids paying the timeout on every single card.
+_PREFERRED: list[Optional[str]] = [None]
 
 
 def decrypt_pdf(data: bytes, password: str) -> bytes:
@@ -126,7 +145,6 @@ def _parse(response) -> AadhaarRead:
 def read_card(
     files: list[tuple[bytes, str]],
     password: str = "",
-    allow_retry: bool = True,
 ) -> dict:
     """Read one Aadhaar card from a list of (bytes, mime_type) files.
 
@@ -143,47 +161,73 @@ def read_card(
         parts.append(types.Part.from_bytes(data=data, mime_type=mime))
     parts.append(types.Part.from_text(text=PROMPT))
 
-    try:
-        response = client().models.generate_content(
-            model=config.GEMINI_MODEL,
-            contents=parts,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=AadhaarRead,
-                temperature=0,
-            ),
-        )
-    except Exception as exc:
-        if allow_retry and _looks_transient(exc):
-            log.warning("Gemini call failed (%s), retrying once", exc)
-            time.sleep(3)
-            return read_card(files, password=password, allow_retry=False)
-        raise ExtractionError(_friendly(str(exc))) from exc
+    configuration = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema=AadhaarRead,
+        temperature=0,
+    )
 
-    parsed = _parse(response)
-    values = fields.clean(parsed.model_dump())
-    values["confidence"] = max(0, min(100, int(parsed.confidence or 0)))
-    values["notes"] = (parsed.notes or "").strip()
-    return values
+    tried: list[str] = []
+    for model in model_candidates():
+        try:
+            response = client().models.generate_content(
+                model=model, contents=parts, config=configuration
+            )
+        except Exception as exc:
+            if _model_unusable(exc):
+                log.warning("Model %s unusable, trying the next one: %s", model, _short(exc))
+                tried.append(f"{model} ({_short(exc)})")
+                continue
+            raise ExtractionError(_friendly(str(exc))) from exc
+
+        parsed = _parse(response)
+        values = fields.clean(parsed.model_dump())
+        values["confidence"] = max(0, min(100, int(parsed.confidence or 0)))
+        values["notes"] = (parsed.notes or "").strip()
+        values["model"] = model
+        _PREFERRED[0] = model
+        if model != config.GEMINI_MODEL:
+            log.info("Read with fallback model %s", model)
+        return values
+
+    raise ExtractionError(
+        "No Gemini model was able to read the card just now. Tried: "
+        + "; ".join(tried)
+        + ". This is usually temporary — try again in a minute."
+    )
 
 
-def _looks_transient(message: object) -> bool:
-    text = str(message).lower()
+def _model_unusable(exc: Exception) -> bool:
+    """Retired model, overloaded model, or a timeout - try a different one."""
+    text = str(exc).lower()
     return any(
         token in text
-        for token in ("429", "503", "500", "deadline", "timeout", "unavailable", "overloaded")
+        for token in (
+            "404",
+            "not found",
+            "no longer available",
+            "unavailable",
+            "503",
+            "504",
+            "deadline",
+            "high demand",
+            "overloaded",
+        )
     )
+
+
+def _short(exc: Exception) -> str:
+    text = re.sub(r"\s+", " ", str(exc))
+    return text[:110]
 
 
 def _friendly(message: str) -> str:
     text = message.lower()
-    if "quota" in text or "429" in text:
+    if "quota" in text or "429" in text or "resource_exhausted" in text:
         return "Gemini's free quota is used up for now. Try again later today."
     if "api key" in text or "permission" in text or "401" in text or "403" in text:
         return "Gemini rejected the API key. Check GEMINI_API_KEY."
-    if "not found" in text or "404" in text:
-        return f"The model {config.GEMINI_MODEL} is not available for this key. Try GEMINI_MODEL=gemini-2.5-flash."
-    return message
+    return re.sub(r"\s+", " ", message)[:160]
 
 
 def list_models() -> list[str]:
