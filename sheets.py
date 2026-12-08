@@ -124,22 +124,102 @@ def save(values: dict[str, str]) -> tuple[int, bool]:
     existing = find_row(values.get("aadhaar_number", ""))
     try:
         if existing:
-            # Only fill cells that are empty in the sheet: never overwrite what
-            # HR has already typed by hand.
-            updates = []
-            for key, col in cmap.items():
-                new = values.get(key, "") or ""
-                if new:
-                    updates.append({"range": rowcol_to_a1(existing, col), "values": [[new]]})
-            if updates:
-                ws.batch_update(updates, value_input_option="RAW")
+            # Overwrite the columns this bot owns, so a "Fix" before Save is
+            # honoured. Every other column (department, bank, managers) is
+            # never touched. Empty reads are skipped, so a re-scan that misses
+            # the father's name cannot erase the one already stored.
+            _write_fields(ws, existing, values, cmap)
             return existing, False
 
-        row = fields.build_row(values, cmap, width())
-        ws.append_row(row, value_input_option="RAW", insert_data_option="INSERT_ROWS")
-        return find_row(values.get("aadhaar_number", "")) or 0, True
+        target, is_template = _pick_target_row(ws)
+        # On one of your pre-filled "Others" rows, only the empty cells are
+        # filled: department, designation, managers and anything else you have
+        # already typed stay exactly as they are.
+        _write_fields(ws, target, values, cmap, only_if_empty=is_template)
+        return target, True
     except gspread.exceptions.APIError as exc:
         raise SheetError(_api_hint(exc)) from exc
+
+
+def _write_fields(
+    ws: gspread.Worksheet,
+    row: int,
+    values: dict[str, str],
+    cmap: dict[str, int],
+    only_if_empty: bool = False,
+) -> None:
+    """Write just the columns this bot owns, one cell at a time.
+
+    With only_if_empty, a cell you already filled is left alone.
+    """
+    updates = []
+    current: list[str] = ws.row_values(row) if only_if_empty else []
+    for key, col in cmap.items():
+        new = values.get(key, "") or ""
+        if not new:
+            continue
+        if only_if_empty and col <= len(current) and str(current[col - 1]).strip():
+            continue
+        updates.append({"range": rowcol_to_a1(row, col), "values": [[new]]})
+    if updates:
+        ws.batch_update(updates, value_input_option="RAW")
+
+
+def _pick_target_row(ws: gspread.Worksheet) -> tuple[int, bool]:
+    """Where the next candidate goes: (row, is_template_row)."""
+    if config.FILL_TEMPLATE_ROWS:
+        row = _first_template_row(ws)
+        if row:
+            return row, True
+    return _next_free_row(ws), False
+
+
+def _first_template_row(ws: gspread.Worksheet) -> int | None:
+    """First row whose first column is "Others" and which has no name yet.
+
+    In the hiring file every candidate row begins with "Others" in Team Tag and
+    carries pre-filled department and reporting-manager columns. Those rows are
+    the placeholders to fill, not blank rows at the bottom.
+    """
+    try:
+        first_col = ws.col_values(1)
+        names = ws.col_values(2)
+    except gspread.exceptions.APIError:
+        return None
+
+    for i, value in enumerate(first_col, start=1):
+        if i == 1:
+            continue  # header
+        if str(value).strip().lower() != "others":
+            continue
+        name = names[i - 1] if i - 1 < len(names) else ""
+        if not str(name).strip():
+            return i
+    return None
+
+
+def _next_free_row(ws: gspread.Worksheet) -> int:
+    """The first row below the data that is completely empty.
+
+    Checks the columns that always carry a value in this sheet (Team Tag,
+    Candidate Name, Aadhar No), then walks down until a row is truly empty.
+    """
+    highest = 1
+    for col in (1, 2, 34):
+        try:
+            highest = max(highest, len(ws.col_values(col)))
+        except gspread.exceptions.APIError:
+            pass
+
+    target = highest + 1
+    for _ in range(10):
+        try:
+            if not any(str(v).strip() for v in ws.row_values(target)):
+                return target
+        except gspread.exceptions.APIError:
+            return target
+        target += 1
+    return target
 
 
 def delete_row(row: int) -> None:

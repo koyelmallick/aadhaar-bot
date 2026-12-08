@@ -43,6 +43,11 @@ GEMINI_TIMEOUT_MS = int(_env("GEMINI_TIMEOUT_MS", "40000"))
 SHEET_ID = _env("SHEET_ID")
 SHEET_TAB = _env("SHEET_TAB", "Sheet1")
 
+# When true, a new candidate goes into the first row that starts with "Others"
+# in column 1 and has no candidate name yet, keeping that row's pre-filled
+# department/manager columns. When false, a brand new row is added at the bottom.
+FILL_TEMPLATE_ROWS = _env("FILL_TEMPLATE_ROWS", "true").lower() in {"1", "true", "yes", "on"}
+
 # Service account credentials: either a path to the JSON file, or the JSON
 # itself, or the JSON base64-encoded (Render env vars are easier base64).
 _creds_json = _env("GOOGLE_CREDENTIALS_JSON")

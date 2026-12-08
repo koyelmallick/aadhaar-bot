@@ -14,6 +14,7 @@ from functools import wraps
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
+from telegram.error import NetworkError, TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -410,6 +411,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             value = fields.FIELD_NORMALISERS[key](text)
 
         draft.values[key] = value
+        if key in ("name", "father_name"):
+            # Keep the surname in sync when the name is corrected.
+            previous_surname = draft.values.get("surname", "")
+            name, father, surname = fields.split_name(
+                draft.values["name"], draft.values["father_name"]
+            )
+            draft.values["name"] = name
+            draft.values["father_name"] = father
+            draft.values["surname"] = surname or previous_surname
         draft.awaiting = None
         await message.reply_text(
             preview_text(draft),
@@ -513,6 +523,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    # A flaky internet connection is not a bug: log it as a warning and let the
+    # polling loop retry, instead of dumping a traceback every 10 seconds.
+    if isinstance(context.error, (NetworkError, TimedOut)):
+        log.warning("Network hiccup, will retry: %s", context.error)
+        return
+
     log.exception("Unhandled error", exc_info=context.error)
     if isinstance(update, Update) and update.effective_message:
         try:
@@ -532,7 +548,11 @@ def build_application() -> Application:
     if not config.TELEGRAM_BOT_TOKEN:
         sys.exit("TELEGRAM_BOT_TOKEN is not set. Copy .env.example to .env and fill it in.")
 
-    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).updater(None).build()
+    builder = Application.builder().token(config.TELEGRAM_BOT_TOKEN)
+    if config.WEBHOOK_BASE_URL:
+        # Webhook mode serves updates through FastAPI, so no polling Updater.
+        builder = builder.updater(None)
+    app = builder.build()
 
     app.add_handler(CommandHandler(["start", "help"], cmd_start))
     app.add_handler(CommandHandler("id", cmd_id))

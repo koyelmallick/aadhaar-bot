@@ -19,12 +19,42 @@ def ok(condition: bool, label: str) -> None:
 
 
 print("Aadhaar number")
-ok(fields.normalize_aadhaar("1234 5678 9012") == "1234 5678 9012", "spaces kept, formatted")
-ok(fields.normalize_aadhaar("123456789012") == "1234 5678 9012", "plain 12 digits")
-ok(fields.normalize_aadhaar("1234-5678-9012") == "1234 5678 9012", "dashes")
+ok(fields.normalize_aadhaar("1234 5678 9012") == "123456789012", "spaces stripped")
+ok(fields.normalize_aadhaar("123456789012") == "123456789012", "plain 12 digits")
+ok(fields.normalize_aadhaar("1234-5678-9012") == "123456789012", "dashes stripped")
 ok(fields.normalize_aadhaar("1234 5678 90") == "", "too short is rejected")
 ok(fields.normalize_aadhaar("") == "", "empty")
 ok(fields.aadhaar_key("1234 5678 9012") == "123456789012", "duplicate key is digits only")
+
+print("Name, father, surname")
+ok(
+    fields.split_name("Gopalkumar Gemabhai Kotar", "Kotar Gemabhai")
+    == ("Gopalkumar Gemabhai Kotar", "Gemabhai Kotar", "Kotar"),
+    "father's surname moved to the end",
+)
+ok(
+    fields.split_name("KUMAR RAMESH", "KUMAR SURESH")
+    == ("Ramesh Kumar", "Suresh Kumar", "Kumar"),
+    "surname-first card reordered",
+)
+ok(
+    fields.split_name("Ramesh Kumar", "Suresh Kumar")
+    == ("Ramesh Kumar", "Suresh Kumar", "Kumar"),
+    "already correct stays put",
+)
+ok(
+    fields.split_name("Ramesh", "Suresh") == ("Ramesh", "Suresh", ""),
+    "nothing shared -> no surname invented",
+)
+ok(
+    fields.split_name("Rajveer Singh Bhadoriya", "")
+    == ("Rajveer Singh Bhadoriya", "", ""),
+    "no father name -> untouched",
+)
+ok(
+    fields.split_name("R RAMESH", "R SURESH") == ("R Ramesh", "R Suresh", ""),
+    "single letter is an initial, not a surname",
+)
 
 print("Date of birth")
 ok(fields.normalize_dob("15/08/1990") == "15/08/1990", "DD/MM/YYYY unchanged")
@@ -62,8 +92,10 @@ real_headers = [
     "2 Personal References (Blood Relation)", "", "", "Remark",
 ]
 cmap = fields.header_lookup(real_headers)
+ok(cmap["team_tag"] == 1, "Team Tag -> column 1")
 ok(cmap["name"] == 2, "Candidate Name -> column 2")
 ok(cmap["father_name"] == 3, "Father Name -> column 3")
+ok(cmap["surname"] == 5, "Surname -> column 5")
 ok(cmap["gender"] == 8, "Gender -> column 8")
 ok(cmap["dob"] == 9, "DOB -> column 9")
 ok(cmap["address"] == 19, "Permanent address -> column 19")
@@ -88,11 +120,13 @@ values = fields.clean(
 )
 row = fields.build_row(values, cmap, len(real_headers))
 ok(len(row) == 49, "row has 49 cells")
+ok(row[0] == "Others", "Team Tag filled with Others")
 ok(row[1] == "Ramesh Kumar", "name lands in Candidate Name")
+ok(row[4] == "Kumar", "surname lands in Surname")
 ok(row[8] == "15/08/1990", "DOB lands in DOB")
 ok(row[18] == "12, Sudama Nagar, Indore", "address lands in Permanent address")
-ok(row[33] == "1234 5678 9012", "Aadhaar lands in Aadhar No")
-ok(row[0] == "" and row[10] == "", "other cells left empty")
+ok(row[33] == "123456789012", "Aadhaar lands in Aadhar No, no spaces")
+ok(row[10] == "", "other cells left empty")
 
 print("Masking")
 ok(fields.mask_aadhaar("1234 5678 9012") == "XXXX XXXX 9012", "mask keeps last 4")
